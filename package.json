@@ -115,6 +115,7 @@
     "rules/",
     "schemas/",
     "scripts/agent-convert.js",
+    "scripts/supply-dashboard.js",
     "scripts/antigravity/",
     "scripts/catalog.js",
     "scripts/config-health.py",

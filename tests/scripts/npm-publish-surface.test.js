@@ -84,6 +84,7 @@ function buildExpectedPublishPaths(repoRoot) {
     "scripts/discussion-audit.js",
     "scripts/doctor.js",
     "scripts/status.js",
+    "scripts/supply-dashboard.js",
     "scripts/sessions-cli.js",
     "scripts/work-items.js",
     "scripts/install-apply.js",

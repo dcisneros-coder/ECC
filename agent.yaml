@@ -285,6 +285,7 @@ commands:
   - skill-create
   - skill-health
   - skill-host-compat
+  - tablero-suministro
   - test-coverage
   - token-card
   - update-codemaps

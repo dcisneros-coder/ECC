@@ -1,0 +1,11 @@
+pedido,proveedor,material,frente,fecha_requerida,fecha_entrega,cantidad_pedida,cantidad_entregada,costo_presupuesto,costo_real
+OC-1001,Aceros del Norte,Varilla 3/8,Etapa 2,2026-12-01,2026-12-01,12,12,"186,000","186,000"
+OC-1002,Aceros del Norte,Varilla 1/2,Etapa 2,2026-12-05,2026-12-07,8,8,"132,000","138,600"
+OC-1003,Concretos Sierra,Concreto f'c 250,Etapa 3,2026-12-03,2026-12-03,60,60,"162,000","162,000"
+OC-1004,Concretos Sierra,Concreto f'c 200,Etapa 3,2026-12-10,2026-12-10,45,45,"112,500","112,500"
+OC-1005,Blocks y Prefabricados,Block 15x20x40,Etapa 2,2026-12-04,2026-12-04,9000,9000,"108,000","108,000"
+OC-1006,Blocks y Prefabricados,Block 12x20x40,Etapa 3,2026-12-12,2026-12-15,7000,5600,"77,000","77,000"
+OC-1007,Cancelería Regional,Ventana 1.2x1.0,Etapa 1,2026-12-08,,40,0,"96,000",
+OC-1008,Cancelería Regional,Puerta multipanel,Etapa 1,2026-12-14,2026-12-16,40,40,"84,000","92,400"
+OC-1009,Eléctricos Peninsulares,Cable THW 12,Etapa 2,2026-12-09,2026-12-09,30,30,"45,000","44,100"
+OC-1010,Aceros del Norte,Malla electrosoldada,Etapa 3,2026-12-28,,20,0,"54,000",

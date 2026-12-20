@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "totalCommands": 99,
+  "totalCommands": 100,
   "commands": [
     {
       "command": "aside",
@@ -1014,6 +1014,15 @@
       "path": "commands/skill-host-compat.md"
     },
     {
+      "command": "tablero-suministro",
+      "description": "Build a one-page supply dashboard (tablero de suministro) with fill rate, OTIF, days of inventory and cost vs. budget, in the ELYUM visual identity.",
+      "type": "testing",
+      "primaryAgents": [],
+      "allAgents": [],
+      "skills": [],
+      "path": "commands/tablero-suministro.md"
+    },
+    {
       "command": "test-coverage",
       "description": "Analyze coverage, identify gaps, and generate missing tests toward the target threshold.",
       "type": "testing",
@@ -1089,7 +1098,7 @@
       "planning": 2,
       "refactoring": 1,
       "review": 13,
-      "testing": 61
+      "testing": 62
     },
     "topAgents": [
       {
