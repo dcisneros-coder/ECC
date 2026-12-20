@@ -12,12 +12,12 @@
 const fs = require('fs');
 const path = require('path');
 const {
-  ORDER_COLUMNS, INVENTORY_COLUMNS, parseCsv, requireColumns, computeKpis, renderHtml
+  ORDER_COLUMNS, INVENTORY_COLUMNS, PENDING_COLUMNS, parseCsv, requireColumns, computeKpis, renderHtml, toCsv
 } = require('./lib/supply-dashboard');
 
 const USAGE = 'Uso: node scripts/supply-dashboard.js --orders pedidos.csv [--inventory inventario.csv] ' +
-  '[--out tablero.html] [--cutoff AAAA-MM-DD] [--title texto] [--audience texto] [--logo archivo.png] [--sources texto]';
-const FLAGS = new Set(['orders', 'inventory', 'out', 'cutoff', 'title', 'audience', 'logo', 'sources', 'subtitle']);
+  '[--out tablero.html] [--cutoff AAAA-MM-DD] [--compare-days 7] [--title texto] [--audience texto] [--logo archivo.png] [--sources texto]';
+const FLAGS = new Set(['orders', 'inventory', 'out', 'cutoff', 'title', 'audience', 'logo', 'sources', 'subtitle', 'compare-days']);
 
 function parseArgs(argv) {
   const args = {};
@@ -60,21 +60,30 @@ function main(argv) {
     requireColumns(inventory, INVENTORY_COLUMNS, path.basename(args.inventory));
   }
 
-  const kpis = computeKpis(orders, inventory, { cutoff: args.cutoff || today() });
+  let compareDays = 7;
+  if (args['compare-days'] !== undefined) {
+    compareDays = Number(args['compare-days']);
+    if (!Number.isInteger(compareDays) || compareDays < 0) throw new Error('--compare-days debe ser un entero >= 0');
+  }
+  const kpis = computeKpis(orders, inventory, { cutoff: args.cutoff || today(), compareDays });
+  const out = args.out || 'tablero-suministro.html';
+  const annex = kpis.pending.length > 0 ? out.replace(/\.html?$/i, '') + '-anexo.csv' : null;
   if (!args.logo) console.error('[supply-dashboard] Sin --logo: el encabezado sale sin logo ELYUM.');
   const html = renderHtml(kpis, {
     title: args.title,
     subtitle: args.subtitle,
     audience: args.audience,
     sources: args.sources,
-    logoDataUri: args.logo ? logoDataUri(args.logo) : null
+    logoDataUri: args.logo ? logoDataUri(args.logo) : null,
+    annexName: annex ? path.basename(annex) : null
   });
 
-  const out = args.out || 'tablero-suministro.html';
   fs.writeFileSync(out, html, 'utf8');
+  if (annex) fs.writeFileSync(annex, '\uFEFF' + toCsv(kpis.pending, PENDING_COLUMNS), 'utf8');
   const t = kpis.total;
   const pct = v => (v == null ? 'n/c' : `${Math.round(v * 100)}%`);
   console.log(`Tablero escrito en ${out}`);
+  if (annex) console.log(`Anexo de pendientes en ${annex} (${kpis.pending.length} líneas)`);
   console.log(`Corte ${kpis.cutoff} · líneas ${t.lines} · fill rate ${pct(t.fillRate)} · OTIF ${pct(t.otif)} · pendientes ${t.overdue}`);
   for (const issue of kpis.issues) console.log(`Aviso: ${issue}`);
   return 0;

@@ -52,7 +52,9 @@ node scripts/supply-dashboard.js --orders pedidos.csv --inventory inventario.csv
   --cutoff AAAA-MM-DD --out tablero-suministro.html --logo Logo_Elyum.png
 ```
 
-Optional flags: `--title`, `--subtitle`, `--audience`, `--sources`. Without `--logo` the header has no logo, and the script says so: tell the user, never replace the logo with text.
+Optional flags: `--title`, `--subtitle`, `--audience`, `--sources`, `--compare-days` (default 7, `0` turns the trend off). Without `--logo` the header has no logo, and the script says so: tell the user, never replace the logo with text.
+
+When any line is pending, the script also writes `<out>-anexo.csv`: one row per pending line, most days late first. The page footer names that file.
 
 ### Step 3: Check before delivering
 
@@ -62,16 +64,18 @@ Optional flags: `--title`, `--subtitle`, `--audience`, `--sources`. Without `--l
 
 ### Step 4: Report
 
-Lead with the page's headline, then the two or three items that need a decision. Give the file path. For a PDF, print the HTML at 1056×816 px.
+Lead with the page's headline, then the two or three items that need a decision; the annex names the orders behind them. Give both file paths. For a PDF, print the HTML at 1056×816 px.
 
 ## How the figures are computed
 
 - Only lines whose `fecha_requerida` is on or before the cutoff count.
+- A delivery dated after the cutoff had not happened yet at the cutoff: it counts as undelivered.
 - **Fill rate**: average, per line, of delivered ÷ ordered (capped at 100%). Averaging per line keeps pieces and cubic meters from mixing.
 - **OTIF**: share of lines delivered on or before the date needed and in full.
 - **Pendientes**: lines not delivered or delivered short.
 - **Cost vs. budget**: actual ÷ budget − 1, using only lines that carry both amounts.
-- **Days of inventory**: stock ÷ daily usage. Zero or missing usage reads "No calculable".
+- **Days of inventory**: stock ÷ daily usage. Zero or missing usage reads "No calculable". Beside each material, the first open order for it (any due date), or "sin pedido" when none exists. Materials match by name, ignoring case and outer spaces.
+- **Trend**: the same fill rate and OTIF recomputed as of the cutoff minus `--compare-days`, shown in points.
 
 ## Traffic-light rules (adjustable)
 

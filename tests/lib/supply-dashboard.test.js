@@ -110,7 +110,7 @@ function runTests() {
 
   results.push(test('headline states the critical materials first', () => {
     const kpis = lib.computeKpis([line({})], [{ material: 'B', existencia: '1', consumo_diario: '1' }], { cutoff: '2026-12-20' });
-    assert.strictEqual(lib.headline(kpis), 'Abasto en riesgo: 1 material bajo 5 días');
+    assert.strictEqual(lib.headline(kpis), 'Abasto en riesgo: 1 material bajo 5 días, 1 sin pedido abierto');
   }));
 
   results.push(test('renderHtml escapes CSV text and keeps the fixed page size', () => {
@@ -120,6 +120,44 @@ function runTests() {
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(html.includes('width:1056px;height:816px'));
     assert.ok(html.includes('#0B2447') && html.includes('#C9A24B'));
+  }));
+
+  results.push(test('a delivery dated after the cutoff has not happened yet', () => {
+    const kpis = lib.computeKpis([line({ fecha_requerida: '2026-12-10', fecha_entrega: '2026-12-25' })], [], { cutoff: '2026-12-20' });
+    assert.strictEqual(kpis.total.overdue, 1);
+    assert.strictEqual(kpis.total.fillRate, 0);
+    assert.strictEqual(kpis.pending[0].dias_atraso, 10);
+  }));
+
+  results.push(test('trend compares against the cutoff compareDays earlier', () => {
+    const orders = [
+      line({ fecha_requerida: '2026-12-01', fecha_entrega: '2026-12-01' }),
+      line({ fecha_requerida: '2026-12-10', fecha_entrega: '2026-12-15' })
+    ];
+    const kpis = lib.computeKpis(orders, [], { cutoff: '2026-12-20', compareDays: 7 });
+    assert.strictEqual(kpis.previous.cutoff, '2026-12-13');
+    assert.strictEqual(kpis.previous.total.fillRate, 0.5);
+    assert.strictEqual(kpis.total.fillRate, 1);
+    assert.strictEqual(lib.computeKpis(orders, [], { cutoff: '2026-12-20', compareDays: 0 }).previous, null);
+  }));
+
+  results.push(test('materials list the open orders that cover them, matched case-insensitively', () => {
+    const kpis = lib.computeKpis([
+      line({ pedido: 'OC-9', material: 'Varilla 3/8', fecha_requerida: '2027-01-05', fecha_entrega: '' })
+    ], [
+      { material: 'varilla 3/8 ', existencia: '2', consumo_diario: '1' },
+      { material: 'Block', existencia: '2', consumo_diario: '1' }
+    ], { cutoff: '2026-12-20' });
+    const byName = Object.fromEntries(kpis.materials.map(m => [m.material, m]));
+    assert.deepStrictEqual(byName['varilla 3/8 '].openOrders, ['OC-9']);
+    assert.deepStrictEqual(byName.Block.openOrders, []);
+    assert.strictEqual(lib.headline(kpis), 'Abasto en riesgo: 2 materiales bajo 5 días, 1 sin pedido abierto');
+  }));
+
+  results.push(test('toCsv quotes commas, quotes and line breaks', () => {
+    const csv = lib.toCsv([{ a: 'x, y', b: 'say "hi"', c: 'l1\nl2' }], ['a', 'b', 'c']);
+    assert.strictEqual(csv, 'a,b,c\n"x, y","say ""hi""","l1\nl2"\n');
+    assert.deepStrictEqual(lib.parseCsv(csv), [{ a: 'x, y', b: 'say "hi"', c: 'l1\nl2' }]);
   }));
 
   results.push(test('CLI renders the bundled example and rejects unknown flags', () => {
@@ -138,10 +176,15 @@ function runTests() {
         console.error = origErr;
       }
       const html = fs.readFileSync(out, 'utf8');
-      assert.ok(html.includes('Abasto en riesgo: 3 materiales bajo 5 días'));
+      assert.ok(html.includes('Abasto en riesgo: 3 materiales bajo 5 días, 1 sin pedido abierto'));
       assert.ok(html.includes('Aceros del Norte'));
+      assert.ok(html.includes('tablero-anexo.csv'));
+      const annex = lib.parseCsv(fs.readFileSync(path.join(dir, 'tablero-anexo.csv'), 'utf8'));
+      assert.deepStrictEqual(annex.map(r => r.pedido), ['OC-1007', 'OC-1006']);
+      assert.strictEqual(annex[0].dias_atraso, '12');
       assert.throws(() => cli.parseArgs(['--bogus', 'x']), /desconocida/);
       assert.throws(() => cli.parseArgs(['--orders']), /Falta el valor/);
+      assert.throws(() => cli.main(['--orders', path.join(EXAMPLES, 'pedidos.csv'), '--compare-days', '-1', '--out', out]), /compare-days/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

@@ -116,22 +116,46 @@ function summarize(stats, targets) {
   };
 }
 
-function computeKpis(orders, inventory, options = {}) {
-  const cutoff = parseDate(options.cutoff);
-  if (!cutoff) throw new Error('Fecha de corte invalida: use AAAA-MM-DD');
-  const targets = { ...DEFAULT_TARGETS, ...(options.targets || {}) };
-  const issues = [];
+function shiftDate(isoDate, days) {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function daysBetween(from, to) {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
+}
+
+function materialKey(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
+/**
+ * Evaluate order lines as they stood on `asOf`: a delivery dated after
+ * `asOf` had not happened yet, so it counts as undelivered.
+ */
+function evaluateLines(orders, asOf) {
   const total = emptyStats();
   const bySupplier = new Map();
+  const pending = [];
+  const openByMaterial = new Map();
   let skipped = 0;
 
   for (const line of orders) {
     const required = parseDate(line.fecha_requerida);
     const ordered = parseNumber(line.cantidad_pedida);
-    if (!required || ordered == null || ordered <= 0) { skipped++; continue; }
-    if (required > cutoff) continue;
-    const deliveredDate = parseDate(line.fecha_entrega);
-    const delivered = parseNumber(line.cantidad_entregada) || 0;
+    if (!required || ordered === null || ordered <= 0) { skipped++; continue; }
+    const rawDate = parseDate(line.fecha_entrega);
+    const deliveredDate = rawDate && rawDate <= asOf ? rawDate : null;
+    const delivered = deliveredDate ? (parseNumber(line.cantidad_entregada) || 0) : 0;
+    const open = delivered < ordered;
+    if (open) {
+      const key = materialKey(line.material);
+      if (!openByMaterial.has(key)) openByMaterial.set(key, []);
+      openByMaterial.get(key).push(line.pedido || 'sin folio');
+    }
+    if (required > asOf) continue;
+
     const budget = parseNumber(line.costo_presupuesto);
     const actual = parseNumber(line.costo_real);
     const supplier = line.proveedor || 'Sin proveedor';
@@ -139,29 +163,73 @@ function computeKpis(orders, inventory, options = {}) {
     for (const s of [total, bySupplier.get(supplier)]) {
       s.due++;
       s.fillSum += Math.min(delivered, ordered) / ordered;
-      if (deliveredDate && deliveredDate <= required && delivered >= ordered) s.onTimeInFull++;
-      if (!deliveredDate || delivered < ordered) s.overdue++;
-      if (budget != null && actual != null) { s.budget += budget; s.actual += actual; }
+      if (deliveredDate && deliveredDate <= required && !open) s.onTimeInFull++;
+      if (open) s.overdue++;
+      if (budget !== null && actual !== null) { s.budget += budget; s.actual += actual; }
+    }
+    if (open) {
+      pending.push({
+        pedido: line.pedido || '',
+        proveedor: supplier,
+        material: line.material || '',
+        fecha_requerida: required,
+        dias_atraso: daysBetween(required, asOf),
+        cantidad_pendiente: ordered - delivered
+      });
     }
   }
-  if (skipped > 0) issues.push(`${skipped} lineas sin fecha requerida o cantidad valida, excluidas`);
+  pending.sort((a, b) => b.dias_atraso - a.dias_atraso);
+  return { total, bySupplier, pending, openByMaterial, skipped };
+}
+
+function computeKpis(orders, inventory, options = {}) {
+  const cutoff = parseDate(options.cutoff);
+  if (!cutoff) throw new Error('Fecha de corte invalida: use AAAA-MM-DD');
+  const targets = { ...DEFAULT_TARGETS, ...(options.targets || {}) };
+  const compareDays = options.compareDays === undefined ? 7 : options.compareDays;
+  const issues = [];
+
+  const now = evaluateLines(orders, cutoff);
+  if (now.skipped > 0) issues.push(`${now.skipped} lineas sin fecha requerida o cantidad valida, excluidas`);
+
+  let previous = null;
+  if (compareDays > 0) {
+    const prevCutoff = shiftDate(cutoff, -compareDays);
+    const prev = evaluateLines(orders, prevCutoff);
+    previous = { cutoff: prevCutoff, days: compareDays, total: summarize(prev.total, targets) };
+  }
 
   const materials = (inventory || []).map(item => {
     const stock = parseNumber(item.existencia);
     const usage = parseNumber(item.consumo_diario);
-    const days = stock != null && usage != null && usage > 0 ? stock / usage : null;
+    const days = stock !== null && usage !== null && usage > 0 ? stock / usage : null;
+    const openOrders = now.openByMaterial.get(materialKey(item.material)) || [];
+    let reason = null;
+    if (days === null) reason = usage === 0 ? 'Consumo cero' : 'Dato incompleto';
     return {
       material: item.material || 'Sin nombre',
       days,
-      reason: days == null ? (usage === 0 ? 'Consumo cero' : 'Dato incompleto') : null,
+      reason,
+      openOrders,
       status: grade(days, targets.inventoryDays, true)
     };
-  }).sort((a, b) => (a.days == null ? Infinity : a.days) - (b.days == null ? Infinity : b.days));
+  }).sort((a, b) => (a.days === null ? Infinity : a.days) - (b.days === null ? Infinity : b.days));
 
-  const suppliers = [...bySupplier.entries()].map(([name, stats]) => ({ name, ...summarize(stats, targets) }))
-    .sort((a, b) => (a.otif == null ? 2 : a.otif) - (b.otif == null ? 2 : b.otif) || b.overdue - a.overdue);
+  const suppliers = [...now.bySupplier.entries()].map(([name, stats]) => ({ name, ...summarize(stats, targets) }))
+    .sort((a, b) => (a.otif === null ? 2 : a.otif) - (b.otif === null ? 2 : b.otif) || b.overdue - a.overdue);
 
-  return { cutoff, targets, total: summarize(total, targets), suppliers, materials, issues };
+  return {
+    cutoff, targets, total: summarize(now.total, targets), previous,
+    suppliers, materials, pending: now.pending, issues
+  };
+}
+
+function toCsv(rows, columns) {
+  const quote = v => {
+    const text = String(v === null || v === undefined ? '' : v);
+    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return [columns.join(','), ...rows.map(r => columns.map(c => quote(r[c])).join(','))].join('\n') + '\n';
 }
 
 function escapeHtml(value) {
@@ -186,11 +254,26 @@ function headline(kpis) {
   const critical = kpis.materials.filter(m => m.status === 'bad');
   const late = kpis.total.overdue;
   if (critical.length > 0) {
-    return `Abasto en riesgo: ${critical.length} ${critical.length === 1 ? 'material' : 'materiales'} bajo ${kpis.targets.inventoryDays.amber} días`;
+    const uncovered = critical.filter(m => m.openOrders.length === 0).length;
+    const base = `Abasto en riesgo: ${critical.length} ${critical.length === 1 ? 'material' : 'materiales'} bajo ${kpis.targets.inventoryDays.amber} días`;
+    return uncovered > 0 ? `${base}, ${uncovered} sin pedido abierto` : base;
   }
   if (late > 0) return `${late} ${late === 1 ? 'entrega vencida' : 'entregas vencidas'} sin cerrar`;
   if (kpis.total.lines === 0) return 'Sin entregas vencidas al corte';
   return 'Abasto cubierto al corte';
+}
+
+function trend(current, previous) {
+  if (current === null || previous === null || previous === undefined) return '';
+  const diff = Math.round((current - previous) * 100);
+  if (diff === 0) return 'sin cambio';
+  return `${diff > 0 ? '+' : '-'}${Math.abs(diff)} pts`;
+}
+
+function coverageText(m) {
+  if (m.days === null) return '';
+  const order = m.openOrders.length === 0 ? 'sin pedido' : m.openOrders[0] + (m.openOrders.length > 1 ? ` +${m.openOrders.length - 1}` : '');
+  return `${m.days.toFixed(1)} días · ${order}`;
 }
 
 function statusMark(key) {
@@ -235,7 +318,7 @@ function renderHtml(kpis, meta = {}) {
   if (kpis.materials.length > MAX_MATERIAL_BARS) alerts.push(`${kpis.materials.length - MAX_MATERIAL_BARS} materiales más fuera de la página`);
 
   const materialRows = shownMaterials.length > 0
-    ? shownMaterials.map(m => barRow(m.material, m.days, daysMax, m.status, m.days == null ? '' : `${m.days.toFixed(1)} días`, m.reason)).join('')
+    ? shownMaterials.map(m => barRow(m.material, m.days, daysMax, m.status, coverageText(m), m.reason)).join('')
     : '<p class="empty">No calculable: falta el archivo de inventario.</p>';
   const costRows = shownSuppliers.length > 0
     ? shownSuppliers.map(s => barRow(s.name, s.costDeviation == null ? null : s.costDeviation + 1, costMax,
@@ -248,9 +331,15 @@ function renderHtml(kpis, meta = {}) {
     cell(s.status.costDeviation, signedPct(s.costDeviation)) +
     cell(s.status.overdue, `${s.overdue} de ${s.lines}`) + '</tr>').join('');
   const tot = kpis.total;
+  const prev = kpis.previous;
+  const prevTot = prev ? prev.total : null;
+  const vs = (key) => {
+    const t = prevTot ? trend(tot[key], prevTot[key]) : '';
+    return t ? ` (${t})` : '';
+  };
   const totalRow = `<tr class="total"><th>Total</th>` +
-    cell(tot.status.fillRate, pct(tot.fillRate)) +
-    cell(tot.status.otif, pct(tot.otif)) +
+    cell(tot.status.fillRate, `${pct(tot.fillRate)}${vs('fillRate')}`) +
+    cell(tot.status.otif, `${pct(tot.otif)}${vs('otif')}`) +
     cell(tot.status.costDeviation, `${signedPct(tot.costDeviation)} · ${mxn(tot.actual)}`) +
     cell(tot.status.overdue, `${tot.overdue} de ${tot.lines}`) + '</tr>';
 
@@ -288,7 +377,7 @@ header{background:#0B2447;border-bottom:5px solid #C9A24B;color:#fff;display:fle
 .panels{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:6px 28px}
 .panel{background:#F3F5F9;border-radius:6px;padding:10px 14px}
 .panel h3{font-size:16px;margin-bottom:6px}
-.bar-row{display:grid;grid-template-columns:120px 1fr 150px;align-items:center;gap:8px;height:24px;font-size:13px}
+.bar-row{display:grid;grid-template-columns:118px 1fr 178px;align-items:center;gap:8px;height:24px;font-size:13px}
 .bar-label{font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rail{position:relative;height:18px;background:#C9D2DF;border-radius:4px;display:block}
 .bar{display:block;height:18px;border-radius:4px}
@@ -310,10 +399,10 @@ footer{border-top:1px solid #C9D2DF;padding:6px 28px 10px;font-size:13px;color:#
 <header>${logo}<div class="h-text"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(subtitle)}</p></div>
 <div class="h-meta">Para: <b>${escapeHtml(audience)}</b><br>Corte: <b>${escapeHtml(kpis.cutoff)}</b></div></header>
 <section class="lead"><div><h2>${escapeHtml(headline(kpis))}</h2>
-<p>${tot.lines} líneas con fecha requerida al corte · fill rate ${pct(tot.fillRate)} · OTIF ${pct(tot.otif)}</p></div>${alertBlock}</section>
+<p>${tot.lines} líneas con fecha requerida al corte · fill rate ${pct(tot.fillRate)} · OTIF ${pct(tot.otif)}${prev ? ` · contra el corte del ${escapeHtml(prev.cutoff)}: fill rate ${escapeHtml(trend(tot.fillRate, prevTot.fillRate) || 'n/c')}, OTIF ${escapeHtml(trend(tot.otif, prevTot.otif) || 'n/c')}` : ''}</p></div>${alertBlock}</section>
 <section class="panels">
 <div class="panel"><h3>Días de inventario por material</h3>${materialRows}
-<p class="rule">● ≥ ${t.inventoryDays.green} días · ▲ ${t.inventoryDays.amber} a ${t.inventoryDays.green} · ■ &lt; ${t.inventoryDays.amber}. Existencia ÷ consumo diario.</p></div>
+<p class="rule">● ≥ ${t.inventoryDays.green} días · ▲ ${t.inventoryDays.amber} a ${t.inventoryDays.green} · ■ &lt; ${t.inventoryDays.amber}. Existencia ÷ consumo diario; a la derecha, el pedido abierto que la cubre.</p></div>
 <div class="panel"><h3>Costo real contra presupuesto por proveedor</h3>${costRows}
 <p class="rule">● hasta ${signedPct(t.costDeviation.green)} · ▲ hasta ${signedPct(t.costDeviation.amber)} · ■ arriba. Línea punteada = presupuesto. MXN sin IVA.</p></div>
 </section>
@@ -322,14 +411,19 @@ footer{border-top:1px solid #C9D2DF;padding:6px 28px 10px;font-size:13px;color:#
 <tbody>${supplierRows}${totalRow}</tbody></table></section>
 <footer><span>${statusMark('good')} Favorable · ${statusMark('partial')} Parcial o por confirmar · ${statusMark('bad')} Desfavorable, no cubierto o vencido.
 Fill rate = promedio por línea de entregado ÷ pedido. Costo solo con líneas que traen ambos montos. Metas: fill rate ● ≥ ${pct(t.fillRate.green)}, ▲ ≥ ${pct(t.fillRate.amber)}; OTIF ● ≥ ${pct(t.otif.green)}, ▲ ≥ ${pct(t.otif.amber)}.</span>
-<span>Fuente: ${sources}, corte ${escapeHtml(kpis.cutoff)}. Metas ajustables; valoración propia.</span></footer>
+<span>Fuente: ${sources}, corte ${escapeHtml(kpis.cutoff)}.${meta.annexName ? ` Pendientes por pedido en ${escapeHtml(meta.annexName)}.` : ''} Metas ajustables; valoración propia.</span></footer>
 </div>
 </body>
 </html>
 `;
 }
 
+const PENDING_COLUMNS = ['pedido', 'proveedor', 'material', 'fecha_requerida', 'dias_atraso', 'cantidad_pendiente'];
+
 module.exports = {
+  PENDING_COLUMNS,
+  toCsv,
+  shiftDate,
   DEFAULT_TARGETS,
   ORDER_COLUMNS,
   INVENTORY_COLUMNS,
